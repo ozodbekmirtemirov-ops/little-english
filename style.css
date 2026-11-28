@@ -354,3 +354,8 @@ body.portrait #progress .pwrap { grid-template-columns: 1fr; grid-template-rows:
 body.portrait #settings .sgrid { grid-template-columns: repeat(2, 24rem); }
 body.portrait #reward .wrap { flex-direction: column; }
 body.portrait #reward .left { width: 24rem; height: 26rem; }
+
+.sbar .phase { width: 4.4rem; height: 4.4rem; flex: none; }
+.sbar .ck { width: 3.4rem; height: 3.4rem; border-radius: 50%; background: #F1E9DF; display: grid; place-items: center; font-size: 2rem; color: #fff; font-weight: 900; flex: none; }
+.sbar .ck.ok { background: #5DBB63; } .sbar .ck.miss { background: #F6C08A; }
+.sbar .ck.got { animation: starpop .6s ease-out; }

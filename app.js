@@ -29,12 +29,12 @@ function ph(t) { return '<svg viewBox="0 0 100 100"><rect x="8" y="8" width="84"
 /* ================= STORAGE (IndexedDB + localStorage mirror) ================= */
 const DEFAULT_SETTINGS = {
   wordRate: 0.9, slowRate: 0.7, useRecorded: true, britishOnly: true, voiceEn: '', voiceRu: '', sayName: true,
-  help: true, difficulty: 'auto', newPerDay: 2, dailyGoal: 10, translate: true,
+  help: true, difficulty: 'auto', newPerDay: 10, dailyGoal: 10, translate: true,
   rewardEnabled: true, rewardWho: 'старшему брату', rewardMinutes: 60, rewardOncePerDay: true,
   sounds: true, voiceOn: true, calm: false
 };
 function freshState() {
-  return { v: 1, created: Date.now(), name: '', tourDone: false, settings: Object.assign({}, DEFAULT_SETTINGS),
+  return { v: 2, created: Date.now(), name: '', tourDone: false, settings: Object.assign({}, DEFAULT_SETTINGS),
     words: {}, disabled: {}, custom: [], forceReview: {}, edits: {}, islandMode: {}, islandsOpen: {},
     stickers: {}, seenStickers: {}, stars: 0, sessions: [], planDay: 1, daily: {}, games: { played: 0, won: 0, byId: {} },
     events: [], current: null, lastDay: null, streak: 0, rewards: [] };
@@ -68,6 +68,12 @@ async function load() {
   let raw = await idbGet('state');
   if (!raw) { try { raw = localStorage.getItem('lea-state'); } catch (e) {} }
   if (raw) { try { const o = JSON.parse(raw); S = Object.assign(freshState(), o); S.settings = Object.assign({}, DEFAULT_SETTINGS, o.settings || {}); } catch (e) {} }
+  // v2: island-by-island curriculum (10 different words per lesson). Old test progress is reset, name kept.
+  if ((S.v || 1) < 2) {
+    const keep = { name: S.name, tourDone: S.tourDone, settings: S.settings, created: S.created };
+    S = Object.assign(freshState(), keep);
+    S.settings.newPerDay = 10; S.settings.dailyGoal = 10; S.v = 2;
+  }
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}
 }
 window.addEventListener('pagehide', () => save(true));
@@ -123,19 +129,25 @@ function dueWords() {
     .sort((a, b) => (S.forceReview[b.id] ? 1 : 0) - (S.forceReview[a.id] ? 1 : 0) || S.words[a.id].due.localeCompare(S.words[b.id].due) || (S.words[b.id].difficulty || 0) - (S.words[a.id].difficulty || 0));
 }
 function weakWords() { return known().filter(w => { const r = S.words[w.id]; return r.wrong > r.correct || (r.difficulty || 0) >= 40; }); }
-function nextNewWords(n) {
-  if (n <= 0) return [];
-  const out = [];
-  const add = id => { const w = wordById(id); if (w && !S.disabled[id] && !S.words[id] && out.indexOf(id) < 0 && out.length < n) out.push(id); };
-  const pd = D.PLAN[S.planDay - 1];
-  if (pd) pd.newWords.forEach(add);
-  if (out.length < n && !pd) {
-    // after the plan: prefer open islands, then the general order
-    D.LEARN_ORDER.forEach(id => { const w = wordById(id); if (w && islandState(w.island) !== 'locked') add(id); });
-    D.LEARN_ORDER.forEach(add);
-    (S.custom || []).forEach(w => add(w.id));
+/* Which island gives today's new words.
+   main lesson: the next island in ISLAND_ORDER that was never opened (one new island per day);
+   extra lessons (same day, after a 100% check): the earliest opened island that still has new words. */
+function islandHasNew(iid) { return islandWords(iid).some(w => !S.words[w.id]); }
+function pickIsland(kind) {
+  const order = D.ISLAND_ORDER.filter(id => S.islandMode[id] !== 'locked');
+  if (kind === 'extra') {
+    const opened = order.find(id => S.islandsOpen[id] && islandHasNew(id));
+    if (opened) return opened;
   }
-  return out;
+  const fresh = order.find(id => !S.islandsOpen[id] && islandHasNew(id));
+  if (fresh) return fresh;
+  return order.find(islandHasNew) || null;
+}
+function batchFor(iid, n) {
+  if (!iid) return [];
+  const ids = D.islandSorted(iid).filter(id => !S.disabled[id] && !S.words[id]);
+  (S.custom || []).forEach(w => { if (w.island === iid && !S.words[w.id] && !S.disabled[w.id]) ids.push(w.id); });
+  return ids.slice(0, n);
 }
 
 /* ================= ISLANDS ================= */
@@ -153,10 +165,6 @@ let pendingIslands = [];
 function checkIslands(newWordId) {
   const w = wordById(newWordId);
   if (w && !S.islandsOpen[w.island]) { S.islandsOpen[w.island] = today(); pendingIslands.push(w.island); logEvent('island', w.island); }
-  // every 8 learned words also unlock the next island in map order
-  const n = Object.keys(S.words).length, want = 2 + Math.floor(n / 8);
-  let opened = D.ISLANDS.filter(i => S.islandsOpen[i.id]).length;
-  for (const isl of D.ISLANDS) { if (opened >= want) break; if (!S.islandsOpen[isl.id] && S.islandMode[isl.id] !== 'locked') { S.islandsOpen[isl.id] = today(); pendingIslands.push(isl.id); opened++; logEvent('island', isl.id); } }
 }
 function islandProgress(iid) { const ws = islandWords(iid); if (!ws.length) return 0; return ws.filter(w => S.words[w.id]).length / ws.length; }
 
@@ -377,13 +385,15 @@ function greetLine() {
   const h = new Date().getHours();
   return h < 12 ? 'Доброе утро' : h < 18 ? 'Привет' : 'Добрый вечер';
 }
-function todayDone() { return S.sessions.some(s => s.date === today() && s.completed); }
+function todayDone() { return S.sessions.some(s => s.date === today() && s.completed && s.kind !== 'extra'); }
 SCREENS.home = el => {
   touchDay();
   const st = dayStat(); const c = counts();
-  const cur = S.current && S.current.date === today() ? S.current : null;
-  const starsNow = cur ? cur.stars : (todayDone() ? S.settings.dailyGoal : 0);
-  const goal = S.settings.dailyGoal;
+  const cur = S.current && S.current.v === 2 && S.current.date === today() && !S.current.finished ? S.current : null;
+  const goal = batchSize();
+  const starsNow = cur ? cur.stars : (todayDone() ? goal : 0);
+  const nextIsl = cur ? cur.island : pickIsland(todayDone() ? 'extra' : 'main');
+  const nextIslObj = D.ISLANDS.find(i => i.id === nextIsl);
   const lastIsl = Object.keys(S.islandsOpen).sort((a, b) => (S.islandsOpen[b] || '').localeCompare(S.islandsOpen[a] || ''))[0] || 'animals';
   const isl = D.ISLANDS.find(i => i.id === lastIsl) || D.ISLANDS[0];
   const nextSt = D.STICKERS.find(s => !S.stickers[s.id]);
@@ -399,7 +409,7 @@ SCREENS.home = el => {
     '<div class="main">' +
       '<button class="startbtn" id="startBtn"><span class="shine"></span><span class="play">' + ART.ui('play') + '</span><span><div class="lbl">START<br>ADVENTURE</div>' +
       '<div class="starsrow">' + starRow(Math.min(starsNow, goal), goal) + '</div>' +
-      '<div class="sub">' + (todayDone() ? 'Занятие готово! Можно ещё' : cur ? 'Продолжим! ' + starsNow + ' из ' + goal : 'Сегодня: ' + goal + ' звёзд') + '</div></span></button>' +
+      '<div class="sub">' + (cur ? (cur.phase === 'check' ? 'Продолжим: проверка знакомых слов' : 'Продолжим! ' + starsNow + ' из ' + cur.learn.ids.length) : todayDone() ? (nextIslObj ? 'Ещё ' + goal + ' слов (' + esc(nextIslObj.en) + '): сначала проверка на 100%' : 'Все слова выучены!') : (nextIslObj ? 'Сегодня: ' + esc(nextIslObj.en) + ' · ' + goal + ' новых слов' : 'Повторение')) + '</div></span></button>' +
       '<div class="navgrid">' +
         navTile('map', 'MAP', 'map', '#DFF1FB') + navTile('games', 'GAMES', 'games', '#E3F5DA') + navTile('collection', 'COLLECTION', 'collection', '#EFE8FC') +
         navTile('progress', 'PROGRESS', 'progress', '#FFF4D2') + navTile('settings', 'SETTINGS', 'settings', '#FDE4EA') +
@@ -425,7 +435,7 @@ function dailyAchievement(st, c) {
   if (todayDone()) return 'Занятие пройдено!';
   if (st.newWords) return 'Новых слов: ' + st.newWords;
   if (c.streak > 1) return 'Дней подряд: ' + c.streak;
-  return 'Собери ' + S.settings.dailyGoal + ' звёзд';
+  return 'Собери ' + batchSize() + ' звёзд';
 }
 function parentHold(btn) {
   let t0 = 0, raf = 0;
@@ -455,135 +465,183 @@ async function openParentGate() {
   };
 }
 
-/* ================= DAILY ADVENTURE ================= */
-function goalCount() { return Math.max(3, Math.min(20, S.settings.dailyGoal | 0 || 10)); }
-function lastAccuracy() {
-  const s = S.sessions.filter(x => x.completed).slice(-2);
-  if (!s.length) return 1;
-  const c = s.reduce((a, x) => a + x.firstTry, 0), t = s.reduce((a, x) => a + x.tasks, 0);
-  return t ? c / t : 1;
+/* ================= DAILY ADVENTURE =================
+   A lesson = (1) CHECK of old words, then (2) LEARN 10 different new words of one island.
+   - main lesson (first of the day): the next new island (fruit → animals → colors …).
+   - extra lesson (same day, optional): more new words, but only after the check is 100% (every old word
+     found on the first try, no help). A missed check is repeated after a quick re-teach. */
+function batchSize() { return Math.max(3, Math.min(10, S.settings.newPerDay | 0 || 10)); }
+function checkIdsFor(kind) {
+  const kn = known().map(w => w.id);
+  if (!kn.length) return [];
+  if (kn.length <= 20) return shuffle(kn);
+  const t = today(), out = [];
+  const add = id => { if (out.indexOf(id) < 0 && out.length < 20 && S.words[id] && !S.disabled[id]) out.push(id); };
+  Object.keys(S.forceReview).forEach(add);
+  kn.filter(id => S.words[id].introduced === t).forEach(add);           // everything learned today
+  const last = S.sessions.filter(s => s.completed).slice(-1)[0];
+  if (last && last.newWords) last.newWords.forEach(add);                 // the previous lesson
+  weakWords().forEach(w => add(w.id));
+  dueWords().forEach(w => add(w.id));
+  return shuffle(out);
 }
-function plannedNewCount() {
-  let n = S.settings.newPerDay;
-  const pd = D.PLAN[S.planDay - 1];
-  if (pd) n = Math.min(n, pd.newWords.filter(id => !S.words[id]).length);
-  const acc = lastAccuracy(), weak = weakWords().length;
-  if (acc < 0.6 || weak >= 4) n = Math.max(0, n - 1);        // struggling: fewer new words
-  if (acc < 0.45 || weak >= 7) n = 0;
-  const due = dueWords().length;
-  if (!pd && due < 3 && acc >= 0.8 && known().length >= 4) n += 1; // little to review: one bonus new word
-  if (known().length < 2) n = Math.max(n, Math.min(2, S.settings.newPerDay || 2));
-  return n;
-}
-function buildSession() {
-  const goal = goalCount();
-  const newIds = nextNewWords(plannedNewCount());
-  const reviewMax = Math.max(0, Math.min(8, goal - newIds.length));
-  const due = dueWords().map(w => w.id).filter(id => newIds.indexOf(id) < 0).slice(0, reviewMax);
-  const tasks = [];
-  newIds.forEach(id => { tasks.push({ type: 'intro', id }); tasks.push({ type: 'find', id, isNew: true }); });
-  due.forEach(id => tasks.push({ type: (S.words[id] && S.words[id].stage >= 3 && Math.random() < .35) ? 'which' : 'find', id }));
-  // fill up to goal with practice: new words again, weak words, then any known
-  const pool = newIds.concat(weakWords().map(w => w.id), due, shuffle(known().map(w => w.id)));
-  let i = 0;
-  while (tasks.filter(t => t.type !== 'intro').length < goal && pool.length) {
-    const id = pool[i % pool.length]; i++;
-    const last = tasks[tasks.length - 1];
-    if (last && last.id === id && pool.length > 1) continue;
-    tasks.push({ type: 'find', id });
-    if (i > 200) break;
-  }
-  // interleave: keep intro immediately before its first task, shuffle the rest lightly
-  const head = [], rest = [];
-  tasks.forEach(t => (t.type === 'intro' || t.isNew ? head : rest).push(t));
-  const mixed = [];
-  const restS = shuffle(rest);
-  // place first new word at start, second new word in the middle
-  const firstNew = head.slice(0, 2), secondNew = head.slice(2);
-  mixed.push(...firstNew);
-  const mid = Math.floor(restS.length / 2);
-  mixed.push(...restS.slice(0, mid), ...secondNew, ...restS.slice(mid));
-  return { date: today(), tasks: mixed, idx: 0, stars: 0, firstTry: 0, mistakes: 0, newWords: newIds, start: Date.now(), times: [], hard: 0, calm: false, planDay: S.planDay };
+function buildSession(kind) {
+  const island = pickIsland(kind);
+  const learn = batchFor(island, batchSize());
+  return { v: 2, date: today(), kind, island, phase: 'check',
+    check: { ids: checkIdsFor(kind), idx: 0, res: {}, attempt: 1, passed: false },
+    learn: { ids: learn, idx: 0, intro: true },
+    stars: 0, firstTry: 0, mistakes: 0, start: Date.now(), times: [], calm: false, planDay: S.planDay };
 }
 function startAdventure() {
   touchDay();
-  const doneToday = todayDone();
-  if (!S.current || S.current.date !== today() || S.current.idx >= S.current.tasks.length) {
-    S.current = buildSession(); S.current.bonus = doneToday; save();
-  }
+  const c = S.current;
+  if (c && c.v === 2 && c.date === today() && !c.finished) return go('session');
+  const kind = todayDone() ? 'extra' : 'main';
+  const s = buildSession(kind);
+  if (!s.learn.ids.length && !s.check.ids.length) { toast('Все слова выучены! Можно играть в игры'); return; }
+  S.current = s; save();
   go('session');
 }
-function distractors(id, n) {
+function distractorsFrom(id, n, poolIds) {
   const w = wordById(id);
-  const hard = S.settings.difficulty === 'hard' || (S.settings.difficulty === 'auto' && S.words[id] && S.words[id].stage >= 4 && !(S.current && S.current.calm));
-  let pool = known().filter(x => x.id !== id && x.en !== w.en);
-  if (pool.length < n + 2) pool = pool.concat(enabledWords().filter(x => x.level === 1 && x.id !== id && x.en !== w.en && pool.indexOf(x) < 0));
-  let cand = hard ? pool.filter(x => x.island === w.island) : pool.filter(x => x.island !== w.island);
-  if (cand.length < n) cand = pool;
-  return shuffle(cand).slice(0, n).map(x => x.id);
+  let pool = (poolIds || []).filter(x => x !== id && wordById(x) && wordById(x).en !== w.en && !S.disabled[x]);
+  if (pool.length < n) {
+    const more = islandWords(w.island).map(x => x.id).concat(known().map(x => x.id), enabledWords().filter(x => x.level === 1).map(x => x.id));
+    more.forEach(x => { if (x !== id && pool.indexOf(x) < 0 && wordById(x).en !== w.en) pool.push(x); });
+  }
+  return shuffle(pool).slice(0, n);
 }
-function optionCount() {
+function optionCount(phase) {
   const d = S.settings.difficulty, cur = S.current;
   if (cur && cur.calm) return 2;
   if (d === 'easy') return 3;
-  if (known().length < 3) return 3;
+  if (d === 'hard') return 4;
+  if (phase === 'learn' && known().length < 12) return 3;
   return 4;
 }
 
 SCREENS.session = el => {
-  const cur = S.current; if (!cur) return go('home');
-  const goal = cur.tasks.filter(t => t.type !== 'intro').length;
+  const cur = S.current; if (!cur || cur.v !== 2) { S.current = null; return go('home'); }
   el.innerHTML =
     '<button class="iconbtn" style="position:absolute;left:1.4rem;top:1.4rem" data-go="home" aria-label="Домой">' + ART.ui('home') + '</button>' +
     '<div class="sbar" id="sbar"></div>' +
     '<div class="stage" id="stage"></div>' +
     '<div class="side"><div class="tslot" id="sesTiggy"></div><button class="paw" id="pawBtn" aria-label="Помощь">' + ART.ui('paw') + '</button></div>';
   LEA.tiggy = mountTiggy($('#sesTiggy', el), 'idle');
-  const renderBar = got => { $('#sbar', el).innerHTML = Array.from({ length: goal }, (_, i) => '<span class="st' + (i === got - 1 ? ' got' : '') + '">' + (i < cur.stars ? ART.ui('star') : ART.ui('starEmpty')) + '</span>').join(''); };
-  renderBar();
-  let alive = true, helpFn = null;
-  $('#pawBtn', el).onclick = () => { sfx('tap'); if (helpFn) helpFn(); };
-  (async function loop() {
-    if (cur.idx === 0 && cur.stars === 0) {
-      setTiggy('happy', 2000);
-      await seq(cur.newWords.length ? [{ ru: 'Начинаем наше приключение!' }] : [{ ru: 'Сегодня повторяем знакомые слова!' }]);
-    } else if (cur.idx > 0) { await seq([{ ru: 'Продолжим занятие!' }]); }
-    while (alive && cur.idx < cur.tasks.length) {
-      const task = cur.tasks[cur.idx];
-      if (task.type === 'intro') { await runIntro(task, $('#stage', el), () => alive); }
-      else {
-        const res = await runFind(task, $('#stage', el), () => alive, f => helpFn = f);
-        if (!alive) return;
-        cur.stars++; if (res.tries === 1) cur.firstTry++; else cur.mistakes += res.tries - 1;
-        cur.times.push(res.time); if (res.tries > 1) cur.hard++;
-        S.stars++; const ds = dayStat(); ds.stars++; if (res.tries === 1) ds.correct++; else ds.wrong += res.tries - 1;
-        renderBar(cur.stars); sfx('star');
-        const sr = $$('.st', el)[cur.stars - 1]; if (sr) { const b = sr.getBoundingClientRect(); burst(b.left + b.width / 2, b.top + b.height / 2, 8); }
-        if (cur.stars === Math.ceil(goal / 2)) await seq([{ ru: 'Половина пути!' }]);
-        else if (cur.stars === goal - 1) await seq([{ ru: 'Ещё чуть-чуть!' }]);
-        // fatigue detection: several hard tasks in a row or long answers
-        const last4 = cur.tasks.slice(0, cur.idx + 1).filter(t => t.type !== 'intro').slice(-4);
-        const slow = cur.times.slice(-3).length === 3 && cur.times.slice(-3).every(t => t > 15000);
-        const hardRun = last4.filter(t => t.tries > 1).length >= 3;
-        if (!cur.calm && (slow || hardRun) && cur.stars < goal) { cur.calm = true; document.body.classList.add('calm'); await offerBreak(); if (!alive) return; }
-      }
-      cur.idx++; save();
+  const bar = $('#sbar', el);
+  const renderBar = popIdx => {
+    if (cur.phase === 'check') {
+      bar.innerHTML = '<span class="phase">' + ART.ui('check') + '</span>' + cur.check.ids.map((id, i) => {
+        const r = cur.check.res[id];
+        return '<span class="ck ' + (r === 1 ? 'ok' : r ? 'miss' : '') + (i === popIdx ? ' got' : '') + '">' + (r === 1 ? '✓' : r ? '•' : '') + '</span>';
+      }).join('');
+    } else {
+      const n = cur.learn.ids.length;
+      bar.innerHTML = Array.from({ length: n }, (_, i) => '<span class="st' + (i === popIdx ? ' got' : '') + '">' + (i < cur.stars ? ART.ui('star') : ART.ui('starEmpty')) + '</span>').join('');
     }
-    if (alive) finishSession();
+  };
+  renderBar(-1);
+  let alive = true, helpFn = null;
+  const isAlive = () => alive;
+  $('#pawBtn', el).onclick = () => { sfx('tap'); if (helpFn) helpFn(); };
+  const stage = $('#stage', el);
+
+  async function checkPhase() {
+    const ch = cur.check;
+    if (!ch.ids.length) { cur.phase = 'learn'; return true; }
+    if (ch.idx === 0) { setTiggy('happy', 1500); await seq([{ ru: 'Сегодня повторяем знакомые слова!' }]); }
+    while (alive && ch.idx < ch.ids.length) {
+      const id = ch.ids[ch.idx];
+      const res = await runFind({ id }, stage, isAlive, f => helpFn = f, known().map(w => w.id), 'check');
+      if (!alive) return false;
+      ch.res[id] = res.tries; if (res.tries > 1) cur.mistakes += res.tries - 1;
+      const ds = dayStat(); if (res.tries === 1) ds.correct++; else ds.wrong += res.tries - 1;
+      renderBar(ch.idx); ch.idx++; save();
+    }
+    const ok = ch.ids.filter(id => ch.res[id] === 1).length, total = ch.ids.length;
+    if (ok === total) {
+      ch.passed = true; sfx('win'); setTiggy('celebration', 2500); confetti(40);
+      const p = seq([{ ru: 'Отлично!' }, { praise: true }]);
+      const msg = cur.learn.ids.length ? 'Теперь новые слова!' : 'Все слова повторены!';
+      await modal('<div class="tslot" id="mT"></div><h2>Проверка пройдена!</h2><p>' + ok + ' из ' + total + ' · ' + esc(msg) + '</p><div class="row"><button class="btn orange" data-v="go">' + ART.ui('play') + ' Дальше</button></div>');
+      stopSpeech(); await p;
+      cur.phase = 'learn'; save(); renderBar(-1);
+      return true;
+    }
+    // not 100%: re-teach the missed words, then the whole check again
+    setTiggy('helping');
+    const p = seq([{ ru: 'Ничего страшного! Я помогу тебе!' }]);
+    const v = await modal('<div class="tslot" id="mT"></div><h2>Почти! ' + ok + ' из ' + total + '</h2><p>Чтобы учить новые слова, нужно угадать все знакомые слова с первого раза. Давай повторим и попробуем ещё раз!</p>' +
+      '<div class="row"><button class="btn ghost" data-v="home">' + ART.ui('home') + ' Потом</button><button class="btn orange" data-v="again">' + ART.ui('play') + ' Ещё раз</button></div>');
+    stopSpeech(); await p;
+    const missed = ch.ids.filter(id => ch.res[id] !== 1);
+    ch.attempt++; ch.idx = 0; ch.res = {}; ch.ids = shuffle(ch.ids); save();
+    if (v !== 'again') { go('home'); return false; }
+    for (const id of missed) { if (!alive) return false; await reteach(id, stage); }
+    renderBar(-1);
+    return checkPhase();
+  }
+
+  async function learnPhase() {
+    const L = cur.learn;
+    if (!L.ids.length) return true;
+    if (L.idx === 0 && L.intro && cur.island && !S.islandsOpen[cur.island]) {
+      S.islandsOpen[cur.island] = today(); pendingIslands.push(cur.island); logEvent('island', cur.island); save();
+      await showPending();
+    }
+    if (L.idx === 0 && L.intro) { setTiggy('happy', 1500); await seq([{ ru: 'Начинаем наше приключение!' }]); }
+    while (alive && L.idx < L.ids.length) {
+      const id = L.ids[L.idx];
+      if (L.intro) { await runIntro({ id }, stage, isAlive); if (!alive) return false; L.intro = false; save(); }
+      const res = await runFind({ id, isNew: true }, stage, isAlive, f => helpFn = f, D.islandSorted(cur.island || wordById(id).island), 'learn');
+      if (!alive) return false;
+      cur.stars++; if (res.tries === 1) cur.firstTry++; else cur.mistakes += res.tries - 1;
+      cur.times.push(res.time);
+      S.stars++; const ds = dayStat(); ds.stars++; if (res.tries === 1) ds.correct++; else ds.wrong += res.tries - 1;
+      renderBar(cur.stars - 1); sfx('star');
+      const sr = $$('.st', el)[cur.stars - 1]; if (sr) { const b = sr.getBoundingClientRect(); burst(b.left + b.width / 2, b.top + b.height / 2, 8); }
+      const n = L.ids.length;
+      if (cur.stars === Math.ceil(n / 2) && n > 4) await seq([{ ru: 'Половина пути!' }]);
+      else if (cur.stars === n - 1 && n > 3) await seq([{ ru: 'Ещё чуть-чуть!' }]);
+      // tiredness: 3 of the last 4 words needed help, or the last 3 answers were very slow
+      const recent = cur.times.slice(-3);
+      const slow = recent.length === 3 && recent.every(t => t > 15000);
+      L.hard = (L.hard || []).concat(res.tries > 1 ? 1 : 0).slice(-4);
+      const hardRun = L.hard.filter(x => x).length >= 3;
+      L.idx++; L.intro = true; save();
+      if (!cur.calm && (slow || hardRun) && L.idx < n) { cur.calm = true; document.body.classList.add('calm'); await offerBreak(); if (!alive) return false; }
+    }
+    return true;
+  }
+
+  (async function run() {
+    if (cur.phase === 'check') { const ok = await checkPhase(); if (!ok || !alive) return; }
+    if (cur.check.ids.length && !cur.check.passed) return;
+    const ok = await learnPhase(); if (!ok || !alive) return;
+    finishSession();
   })();
   return () => { alive = false; document.body.classList.toggle('calm', !!S.settings.calm); };
 };
+async function reteach(id, stage) {
+  const w = wordById(id); if (!w) return;
+  stage.innerHTML = '<div class="intro"><div class="big"><div class="art">' + ART.word(id) + '</div></div><div class="row"><button class="speaker" id="rtS">' + ART.ui('speaker') + '</button><span class="word">' + esc(w.en) + '</span></div></div>';
+  $('#rtS', stage).onclick = () => sayWord(id);
+  setTiggy('pointing');
+  await seq([{ ru: 'Послушай ещё раз!' }, { w: id }, { pause: 500 }, { w: id, slow: true }]);
+  await sleep(500);
+}
 async function offerBreak() {
   setTiggy('helping');
   const p = seq([{ ru: 'Ты немного устал? Давай отдохнём и поиграем!' }]);
   const v = await modal('<div class="tslot" id="mT"></div><h2>Небольшой отдых?</h2><div class="row"><button class="btn green" data-v="game">' + ART.ui('games') + ' Игра</button><button class="btn orange" data-v="go">' + ART.ui('play') + ' Дальше</button></div>');
   stopSpeech(); await p;
   if (v === 'game') { S.current.resumeAfterGame = true; save(); openGame('memory', { calm: true, back: 'session' }); }
-  else await seq([{ ru: 'Давай возьмём лёгкое слово!' }]);
+  else await seq([{ ru: 'Давай продолжим!' }]);
 }
 async function runIntro(task, stage, alive) {
   const w = wordById(task.id); if (!w) return;
-  introduce(w.id); dayStat().newWords++; save();
+  if (!S.words[w.id]) { introduce(w.id); dayStat().newWords++; save(); }
   stage.innerHTML = '<div class="intro"><span class="newtag">NEW WORD</span><div class="big"><div class="art">' + ART.word(w.id) + '</div></div>' +
     '<div class="row"><button class="speaker" id="iSpk">' + ART.ui('speaker') + '</button><span class="word">' + esc(w.en) + '</span><button class="speaker small" id="iSlow" style="background:#8BD17C;box-shadow:0 .5rem 0 #5FA352" aria-label="Медленно">' + ART.ui('sound') + '</button></div>' +
     '<button class="btn green" id="iNext" style="opacity:0;pointer-events:none">' + ART.ui('check') + ' Дальше</button></div>';
@@ -602,69 +660,64 @@ async function runIntro(task, stage, alive) {
   const nx = $('#iNext', stage); nx.style.opacity = 1; nx.style.pointerEvents = 'auto';
   await new Promise(res => { nx.onclick = () => { sfx('tap'); res(); }; });
 }
-/* the core "Listen and Find" task with gentle help */
-function runFind(task, stage, alive, setHelp) {
+/* "Listen and Find" with gentle help. poolIds: where distractors come from. */
+function runFind(task, stage, alive, setHelp, poolIds, phase) {
   return new Promise(async resolve => {
     const w = wordById(task.id);
     if (!w) return resolve({ tries: 1, time: 0 });
-    const n = optionCount();
-    let opts = shuffle([w.id].concat(distractors(w.id, n - 1)));
+    const n = optionCount(phase);
+    let opts = shuffle([w.id].concat(distractorsFrom(w.id, n - 1, poolIds)));
     const cls = opts.length <= 2 ? 'two' : opts.length === 3 ? 'three' : '';
-    const which = task.type === 'which';
-    stage.innerHTML = '<div class="prompt"><button class="speaker" id="fSpk" aria-label="Послушать">' + ART.ui('speaker') + '</button>' + (which ? '<span class="bigword">?</span>' : '') + '</div>' +
+    stage.innerHTML = '<div class="prompt"><button class="speaker" id="fSpk" aria-label="Послушать">' + ART.ui('speaker') + '</button></div>' +
       '<div class="choices">' + opts.map(id => '<button class="pcard ' + cls + '" data-id="' + id + '"><span class="art">' + ART.word(id) + '</span></button>').join('') + '</div>';
-    let tries = 0, t0 = Date.now(), finished = false;
-    const ask = slow => seq(task.isNew || !which ? [{ ru: 'Найди' }, { w: w.id, slow }, { pause: 350 }, { w: w.id, slow }] : [{ ru: 'Найди слово, которое ты слышишь!' }, { w: w.id, slow }]);
+    let tries = 0, t0 = Date.now(), finished = false, helped = false;
     const spk = $('#fSpk', stage);
     spk.onclick = async () => { sfx('tap'); spk.classList.add('playing'); setTiggy('listening'); await sayWord(w.id, { slow: tries >= 2 }); spk.classList.remove('playing'); };
     let helpLevel = 0;
     const help = async () => {
       if (finished) return;
-      helpLevel++; tries = Math.max(tries, 2);
+      helpLevel++; helped = true;
       setTiggy('helping');
-      const wrongCards = $$('.pcard', stage).filter(c => c.dataset.id !== w.id && !c.classList.contains('gone'));
+      const wrongCards = $$('.pcard', stage).filter(c => c.dataset.id !== w.id && !c.classList.contains('gone') && !c.classList.contains('wrong'));
       if (helpLevel === 1 && wrongCards.length > 1) { wrongCards[0].classList.add('gone'); await seq([{ ru: 'Я помогу тебе!' }, { w: w.id, slow: true }]); }
       else { const r = $('.pcard[data-id="' + w.id + '"]', stage); if (r) r.classList.add('hint'); await seq([{ ru: 'Давай попробуем вместе!' }, { w: w.id, slow: true }]); }
     };
     setHelp(help);
     setTiggy('curious', 1200);
-    ask(false);
+    seq([{ ru: 'Найди' }, { w: w.id }, { pause: 350 }, { w: w.id }]);
     stage.querySelector('.choices').onclick = async e => {
       const c = e.target.closest('.pcard'); if (!c || finished || c.classList.contains('wrong') || c.classList.contains('gone')) return;
       tries++;
       if (c.dataset.id === w.id) {
         finished = true; stopSpeech(); sfx('correct'); c.classList.remove('hint'); c.classList.add('right'); setTiggy('happy', 1800);
         const b = c.getBoundingClientRect(); burst(b.left + b.width / 2, b.top + b.height / 2, 12);
-        const time = Date.now() - t0;
-        recordAnswer(w.id, tries, 'lesson');
-        task.tries = tries;
+        const eff = helped ? Math.max(tries, 2) : tries;   // using help never counts as a first try
+        recordAnswer(w.id, eff, phase === 'check' ? 'check' : 'lesson');
         const items = [{ w: w.id }, { pause: 150 }, { praise: true }];
-        if (tries === 1 && Math.random() < .3) items.push({ name: 1 });
+        if (eff === 1 && Math.random() < .3) items.push({ name: 1 });
         await seq(items);
-        await sleep(350);
+        await sleep(300);
         setHelp(null);
-        resolve({ tries, time });
+        resolve({ tries: eff, time: Date.now() - t0 });
       } else {
         sfx('wrong'); c.classList.add('wrong'); setTiggy('thinking', 1500);
         if (!S.settings.help) { await seq([{ ru: 'Попробуй ещё раз!' }, { w: w.id }]); return; }
         if (tries === 1) await seq([{ ru: 'Ничего страшного! Давай попробуем ещё раз!' }, { w: w.id }]);
         else if (tries === 2) { await seq([{ ru: 'Ничего страшного! Я помогу тебе!' }]); helpLevel = 0; await help(); }
         else { helpLevel = 1; await help(); }
-        $('#pawBtn') && $('#pawBtn').classList.add('wiggle'); setTimeout(() => $('#pawBtn') && $('#pawBtn').classList.remove('wiggle'), 3000);
+        const pw = $('#pawBtn'); if (pw) { pw.classList.add('wiggle'); setTimeout(() => pw.classList.remove('wiggle'), 3000); }
       }
     };
   });
 }
 function finishSession() {
   const cur = S.current; if (!cur) return;
-  const goal = cur.tasks.filter(t => t.type !== 'intro').length;
-  const sess = { date: today(), completed: true, tasks: goal, stars: cur.stars, firstTry: cur.firstTry, mistakes: cur.mistakes,
-    newWords: cur.newWords, minutes: Math.round((Date.now() - cur.start) / 60000), planDay: cur.planDay, bonus: !!cur.bonus, reward: false };
-  // advance the 30-day plan only when the day went reasonably well (adaptive)
-  const acc = cur.firstTry / Math.max(1, goal);
-  const planWords = (D.PLAN[S.planDay - 1] || { newWords: [] }).newWords;
-  const planDone = planWords.every(id => S.words[id] || S.disabled[id]);
-  if (!cur.bonus && S.planDay <= D.PLAN.length && planDone && acc >= 0.5) S.planDay++;
+  cur.finished = true;
+  const n = cur.learn.ids.length;
+  const sess = { date: today(), kind: cur.kind, island: cur.island, completed: true, tasks: n, stars: cur.stars, firstTry: cur.firstTry, mistakes: cur.mistakes,
+    newWords: cur.learn.ids.slice(), check: { count: cur.check.ids.length, attempts: cur.check.attempt, passed: cur.check.passed || !cur.check.ids.length },
+    minutes: Math.round((Date.now() - cur.start) / 60000), planDay: cur.planDay, bonus: cur.kind === 'extra', reward: false };
+  if (S.planDay <= D.PLAN.length && n) S.planDay++;
   sess.planAdvanced = S.planDay !== cur.planDay;
   const rewardToday = S.settings.rewardEnabled && (!S.settings.rewardOncePerDay || !S.sessions.some(s => s.date === today() && s.reward));
   sess.reward = rewardToday;
@@ -793,7 +846,8 @@ function openGame(id, args) { gameArgs = Object.assign({ id }, args || {}); go('
 function gamePool(island) {
   let pool = known().filter(w => !island || w.island === island);
   if (pool.length < 4) {
-    const extra = (island ? enabledWords().filter(w => w.island === island && w.level <= 2) : []).concat(enabledWords().filter(w => w.level === 1));
+    const first = island || pickIsland('main') || 'fruit';
+    const extra = enabledWords().filter(w => w.island === first).concat(enabledWords().filter(w => w.island === 'fruit'));
     extra.forEach(w => { if (pool.length < 8 && pool.indexOf(w) < 0) pool.push(w); });
   }
   return pool;

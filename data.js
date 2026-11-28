@@ -66,67 +66,38 @@ var LEA_DATA = (function () {
     }
   }
 
-  // ---- 30-day starter plan -------------------------------------------------
-  // new: words introduced that day; games: recommended mini-games; goal: small goal.
-  var PLAN_NEW = [
-    ['apple', 'cat'], ['dog', 'sun'], ['ball', 'car'], ['milk', 'water'], [],
-    ['book', 'house'], ['banana', 'bird'], ['fish', 'tree'], ['flower', 'red'], [],
-    ['blue', 'green'], ['mum', 'dad'], ['baby', 'hello'], ['one', 'two'], [],
-    ['duck', 'cow'], ['orange', 'grapes'], ['teddy', 'balloon'], ['yellow', 'pink'], [],
-    ['bread', 'egg'], ['eye', 'nose'], ['three', 'goodbye'], ['bus', 'boat'], [],
-    ['cake', 'icecream'], ['mouth', 'hand'], ['pig', 'rabbit'], ['bed', 'cup'], []
-  ];
-  var PLAN_GAMES = [
-    ['listen', 'memory'], ['listen', 'whatisit'], ['listen', 'puzzle'], ['memory', 'tap'], ['disappear', 'memory'],
-    ['listen', 'puzzle'], ['whatisit', 'tap'], ['world', 'memory'], ['listen', 'puzzle'], ['sort', 'disappear'],
-    ['tap', 'memory'], ['whatisit', 'listen'], ['puzzle', 'animal'], ['tap', 'memory'], ['adventure', 'disappear'],
-    ['animal', 'listen'], ['sort', 'memory'], ['puzzle', 'world'], ['tap', 'whatisit'], ['adventure', 'sort'],
-    ['world', 'memory'], ['listen', 'whatisit'], ['tap', 'puzzle'], ['world', 'sort'], ['adventure', 'disappear'],
-    ['memory', 'puzzle'], ['whatisit', 'tap'], ['animal', 'sort'], ['world', 'listen'], ['adventure', 'memory']
-  ];
-  var REVIEW_OFFSETS = [1, 2, 4, 7, 14, 30];
-  var PLAN = [];
-  var introducedOn = {};
-  for (i = 0; i < PLAN_NEW.length; i++) {
-    for (j = 0; j < PLAN_NEW[i].length; j++) introducedOn[PLAN_NEW[i][j]] = i + 1;
-  }
-  for (i = 0; i < PLAN_NEW.length; i++) {
-    var day = i + 1, review = [], k, d;
-    for (k = 0; k < REVIEW_OFFSETS.length; k++) {
-      d = day - REVIEW_OFFSETS[k];
-      if (d < 1) continue;
-      for (j = 0; j < PLAN_NEW[d - 1].length; j++) review.push(PLAN_NEW[d - 1][j]);
-    }
-    if (!PLAN_NEW[i].length) { // review day: all words of the last 5 days
-      for (d = Math.max(1, day - 5); d < day; d++)
-        for (j = 0; j < PLAN_NEW[d - 1].length; j++)
-          if (review.indexOf(PLAN_NEW[d - 1][j]) < 0) review.push(PLAN_NEW[d - 1][j]);
-    }
-    review = review.slice(0, 8);
-    var nw = PLAN_NEW[i];
-    var island = nw.length ? BY_ID[nw[0]].island : 'review';
-    PLAN.push({
-      day: day,
-      newWords: nw,
-      review: review,
-      games: PLAN_GAMES[i],
-      island: island,
-      goal: nw.length ? ('Выучить: ' + nw.map(function (x) { return BY_ID[x].en; }).join(', ') + ' и собрать 10 звёзд')
-                      : 'День повторения: собрать 10 звёзд со знакомыми словами',
-      reward: day === 30 ? 'golden_trophy' : null
+  // ---- Island order: one island per day, easiest words first --------------------
+  var ISLAND_ORDER = ['fruit', 'animals', 'colors', 'toys', 'food', 'family', 'body', 'numbers',
+    'home', 'transport', 'weather', 'nature', 'ocean', 'adventure', 'action', 'phrases'];
+  var BATCH = 10; // new words per lesson = stars per lesson
+  function islandSorted(iid) {
+    return ISLAND_WORDS[iid].slice().sort(function (a, b) {
+      return BY_ID[a].level - BY_ID[b].level || ISLAND_WORDS[iid].indexOf(a) - ISLAND_WORDS[iid].indexOf(b);
     });
   }
-
-  // Order for new words after the plan is finished (or when queue is short).
+  // LEARN_ORDER: island by island, easiest first (used for parent overview and fallbacks)
   var LEARN_ORDER = [];
-  var planned = {};
-  for (i = 0; i < PLAN_NEW.length; i++) for (j = 0; j < PLAN_NEW[i].length; j++) { LEARN_ORDER.push(PLAN_NEW[i][j]); planned[PLAN_NEW[i][j]] = 1; }
-  for (var lv = 1; lv <= 5; lv++) {
-    for (i = 0; i < ISLANDS.length; i++) {
-      var ids = ISLAND_WORDS[ISLANDS[i].id];
-      for (j = 0; j < ids.length; j++) if (!planned[ids[j]] && BY_ID[ids[j]].level === lv) { LEARN_ORDER.push(ids[j]); planned[ids[j]] = 1; }
-    }
+  for (i = 0; i < ISLAND_ORDER.length; i++) LEARN_ORDER = LEARN_ORDER.concat(islandSorted(ISLAND_ORDER[i]));
+
+  // ---- 30-day starter plan ---------------------------------------------------------
+  // Days 1-16: a new island each day (its 10 easiest words). Days 17-30: second halves of
+  // the islands. Every lesson starts with a check of old words; extra 10 words on the same
+  // day unlock only after a 100% check. The app adapts: the plan is a guide, not a race.
+  var GAME_ROT = [['listen', 'memory'], ['whatisit', 'puzzle'], ['tap', 'disappear'], ['animal', 'sort'], ['world', 'adventure']];
+  var PLAN = [], seenBefore = [];
+  for (i = 0; i < 30; i++) {
+    var half = i < 16 ? 0 : 1, iid = ISLAND_ORDER[half ? i - 16 : i];
+    var words = islandSorted(iid).slice(half * BATCH, half * BATCH + BATCH);
+    PLAN.push({
+      day: i + 1, island: iid, newWords: words,
+      review: seenBefore.slice(-BATCH),           // previous lesson's words are checked first
+      games: GAME_ROT[i % GAME_ROT.length],
+      goal: (half ? 'Ещё 10 слов: ' : 'Новый остров: ') + ISLANDS.filter(function (x) { return x.id === iid; })[0].en + ' — 10 новых слов, 10 звёзд',
+      reward: i === 29 ? 'golden_trophy' : null
+    });
+    seenBefore = seenBefore.concat(words);
   }
+  var PLAN_GAMES = GAME_ROT;
 
   // ---- Stickers -------------------------------------------------------------
   // type: what is counted; n: threshold. why: shown/spoken to the child.
@@ -175,7 +146,7 @@ var LEA_DATA = (function () {
 
   return {
     ISLANDS: ISLANDS, WORDS: WORDS, BY_ID: BY_ID, ISLAND_WORDS: ISLAND_WORDS,
-    PLAN: PLAN, LEARN_ORDER: LEARN_ORDER, STICKERS: STICKERS, GAMES: GAMES,
+    PLAN: PLAN, LEARN_ORDER: LEARN_ORDER, ISLAND_ORDER: ISLAND_ORDER, BATCH: BATCH, islandSorted: islandSorted, STICKERS: STICKERS, GAMES: GAMES,
     PRAISE: PRAISE, PRAISE_RU: PRAISE_RU
   };
 })();

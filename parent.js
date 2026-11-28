@@ -80,8 +80,7 @@ function words(m) {
     '<select id="ws"><option value="">Любой статус</option><option value="none">Не изучено</option><option value="learning">Учится</option><option value="review">Повторение</option><option value="mastered">Освоено</option><option value="off">Отключено</option></select>' +
     '<button class="sbtn pri" id="wAdd">+ Добавить слово</button></div><div id="wlist"></div>' +
     '<h3>Ежедневные настройки</h3><div class="pbox">' +
-    frow('Новых слов в день', '<input type="number" min="0" max="5" id="npd" value="' + s.settings.newPerDay + '">') +
-    frow('Ежедневная цель (звёзд)', '<input type="number" min="3" max="20" id="dg" value="' + s.settings.dailyGoal + '">') + '</div>';
+    frow('Новых слов за занятие (= звёзд)', '<input type="number" min="3" max="10" id="npd" value="' + s.settings.newPerDay + '">') + '</div>';
   $('#ws', m).value = wf.status;
   const draw = () => {
     let list = L.allWords();
@@ -97,8 +96,7 @@ function words(m) {
   $('#wq', m).oninput = e => { wf.q = e.target.value; draw(); };
   $('#wi', m).onchange = e => { wf.island = e.target.value; draw(); };
   $('#ws', m).onchange = e => { wf.status = e.target.value; draw(); };
-  $('#npd', m).onchange = e => { s.settings.newPerDay = clamp(+e.target.value, 0, 5); L.save(); L.toast('Сохранено'); };
-  $('#dg', m).onchange = e => { s.settings.dailyGoal = clamp(+e.target.value, 3, 20); L.save(); L.toast('Сохранено'); };
+  $('#npd', m).onchange = e => { s.settings.newPerDay = clamp(+e.target.value, 3, 10); L.save(); L.toast('Сохранено'); };
   $('#wAdd', m).onclick = () => editWord(null);
   bindTable(m, draw);
 }
@@ -160,7 +158,7 @@ function frow(label, ctrl) { return '<div class="frow"><label>' + esc(label) + '
 /* ---------- plan ---------- */
 function plan(m) {
   const s = S();
-  m.innerHTML = '<h2>План первых 30 дней</h2><div class="pbox" style="margin-bottom:1.4rem;font-size:1.6rem">День плана переходит дальше, только если занятие прошло хорошо (не меньше 50% ответов с первой попытки) и новые слова дня изучены. Иначе ребёнок повторяет этот день, а повторения подбираются автоматически по интервалам 1 → 2 → 4 → 7 → 14 → 30 дней. После 30-го дня новые слова идут по островам и уровням.<br><br>Сейчас: <b>день ' + Math.min(s.planDay, 30) + (s.planDay > 30 ? ' (план завершён)' : '') + '</b></div>' +
+  m.innerHTML = '<h2>План первых 30 дней</h2><div class="pbox" style="margin-bottom:1.4rem;font-size:1.6rem">Каждый день открывается один новый остров: Fruits → Animals → Colors → Toys → Food… Занятие: сначала проверка знакомых слов, затем 10 <b>разных</b> новых слов (10 звёзд). В тот же день можно выучить ещё 10 слов, но только после проверки всех старых слов на 100% (каждое слово угадано с первого раза, без подсказки). Повторения подбираются по интервалам 1 → 2 → 4 → 7 → 14 → 30 дней.<br><br>Сейчас: <b>день ' + Math.min(s.planDay, 30) + (s.planDay > 30 ? ' (план завершён)' : '') + '</b></div>' +
     D.PLAN.map(p => {
       const cls = p.day === s.planDay ? 'cur' : p.day < s.planDay ? 'past' : '';
       const isl = D.ISLANDS.find(i => i.id === p.island);
@@ -194,8 +192,7 @@ function settings(m) {
     '<h3>Обучение</h3><div class="pbox">' +
     frow('Режим помощи (подсказки Тигги)', chk('sHelp', st.help)) +
     frow('Сложность', '<select id="sDiff"><option value="auto">Автоматически</option><option value="easy">Легко (3 картинки)</option><option value="normal">Обычно (4 картинки)</option><option value="hard">Сложно (похожие картинки)</option></select>') +
-    frow('Новых слов в день', '<input type="number" min="0" max="5" id="sNpd" value="' + st.newPerDay + '">') +
-    frow('Ежедневная цель (звёзд)', '<input type="number" min="3" max="20" id="sGoal" value="' + st.dailyGoal + '">') +
+    frow('Новых слов за занятие (= звёзд)', '<input type="number" min="3" max="10" id="sNpd" value="' + st.newPerDay + '">') +
     frow('Спокойный режим', chk('sCalm', st.calm)) + '</div>' +
     '<h3>Награда</h3><div class="pbox">' +
     frow('Показывать экран награды', chk('sRw', st.rewardEnabled)) +
@@ -216,7 +213,7 @@ function settings(m) {
   bind('sSlowR', e => { st.slowRate = +e.value; $('#sSlowV').textContent = e.value; }, 'input');
   bind('sVEn', e => st.voiceEn = e.value); bind('sVRu', e => st.voiceRu = e.value); bind('sBrit', e => st.britishOnly = e.checked);
   bind('sTr', e => st.translate = e.checked); bind('sHelp', e => st.help = e.checked); bind('sDiff', e => st.difficulty = e.value);
-  bind('sNpd', e => st.newPerDay = clamp(+e.value, 0, 5)); bind('sGoal', e => st.dailyGoal = clamp(+e.value, 3, 20));
+  bind('sNpd', e => st.newPerDay = clamp(+e.value, 3, 10));
   bind('sCalm', e => { st.calm = e.checked; document.body.classList.toggle('calm', st.calm); });
   bind('sRw', e => st.rewardEnabled = e.checked); bind('sWho', e => st.rewardWho = e.value.trim() || L.DEFAULT_SETTINGS.rewardWho);
   bind('sMin', e => st.rewardMinutes = clamp(+e.value, 5, 180)); bind('sOnce', e => st.rewardOncePerDay = e.checked);
@@ -238,8 +235,8 @@ function history(m) {
   L.known().forEach(w => s.words[w.id].hist.forEach(h => reviews.push({ w, h })));
   reviews.sort((a, b) => b.h.d.localeCompare(a.h.d));
   m.innerHTML = '<h2>История</h2>' +
-    '<h3>Занятия</h3>' + (sess.length ? '<table class="pt"><thead><tr><th>Дата</th><th>День плана</th><th class="num">Звёзды</th><th class="num">С 1-й попытки</th><th class="num">Ошибки</th><th>Новые слова</th><th class="num">Минут</th><th>Награда</th></tr></thead><tbody>' +
-      sess.slice(0, 100).map(x => '<tr><td>' + esc(x.date) + (x.bonus ? ' <span class="pill">доп.</span>' : '') + '</td><td>' + (x.planDay <= 30 ? x.planDay : '—') + (x.planAdvanced ? ' → ' + (x.planDay + 1) : ' (повтор)') + '</td><td class="num">' + x.stars + '</td><td class="num">' + x.firstTry + ' / ' + x.tasks + '</td><td class="num">' + x.mistakes + '</td><td>' + esc((x.newWords || []).map(id => (L.wordById(id) || { en: id }).en).join(', ')) + '</td><td class="num">' + x.minutes + '</td><td>' + (x.reward ? 'YouTube' : '—') + '</td></tr>').join('') + '</tbody></table>' : '<div class="pbox">Занятий пока не было.</div>') +
+    '<h3>Занятия</h3>' + (sess.length ? '<table class="pt"><thead><tr><th>Дата</th><th>День плана</th><th class="num">Звёзды</th><th class="num">С 1-й попытки</th><th class="num">Ошибки</th><th>Новые слова</th><th>Проверка</th><th class="num">Минут</th><th>Награда</th></tr></thead><tbody>' +
+      sess.slice(0, 100).map(x => '<tr><td>' + esc(x.date) + (x.bonus ? ' <span class="pill">+10 слов</span>' : '') + '</td><td>' + (x.planDay <= 30 ? x.planDay : '—') + (x.planAdvanced ? ' → ' + (x.planDay + 1) : ' (повтор)') + '</td><td class="num">' + x.stars + '</td><td class="num">' + x.firstTry + ' / ' + x.tasks + '</td><td class="num">' + x.mistakes + '</td><td>' + esc((x.newWords || []).map(id => (L.wordById(id) || { en: id }).en).join(', ')) + '</td><td>' + (x.check ? (x.check.count ? (x.check.passed ? '100%' : '—') + ', попыток: ' + x.check.attempts : 'нет') : '—') + '</td><td class="num">' + x.minutes + '</td><td>' + (x.reward ? 'YouTube' : '—') + '</td></tr>').join('') + '</tbody></table>' : '<div class="pbox">Занятий пока не было.</div>') +
     '<h3>Изученные слова</h3>' + (learned.length ? '<table class="pt"><thead><tr><th>Дата</th><th>Слово</th><th>Перевод</th><th>Статус</th></tr></thead><tbody>' + learned.map(w => '<tr><td>' + esc(s.words[w.id].introduced) + '</td><td><b>' + esc(w.en) + '</b></td><td>' + esc(w.ru) + '</td><td><span class="pill ' + s.words[w.id].status + '">' + STATUS_RU[s.words[w.id].status] + '</span></td></tr>').join('') + '</tbody></table>' : '<div class="pbox">—</div>') +
     '<h3>Повторения (последние 100)</h3>' + (reviews.length ? '<table class="pt"><thead><tr><th>Дата</th><th>Слово</th><th>Где</th><th class="num">Попыток</th></tr></thead><tbody>' + reviews.slice(0, 100).map(r => '<tr><td>' + esc(r.h.d) + '</td><td>' + esc(r.w.en) + '</td><td>' + esc(r.h.s === 'lesson' ? 'занятие' : 'игра') + '</td><td class="num">' + r.h.t + '</td></tr>').join('') + '</tbody></table>' : '<div class="pbox">—</div>') +
     '<h3>Ошибки (последние 100)</h3>' + tableEv(ev.filter(e => e.type === 'mistake').slice(0, 100), e => esc((L.wordById(e.id) || { en: e.id }).en), 'Ошибок') +
